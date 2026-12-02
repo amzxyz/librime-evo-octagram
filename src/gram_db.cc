@@ -34,6 +34,7 @@ bool ValidSectionText(std::string_view text) {
          utf8::is_valid(text.begin(), text.end());
 }
 
+template <bool Exact = false>
 int LookupTrie(const Darts::DoubleArray& trie,
                std::string_view context,
                std::string_view word,
@@ -61,7 +62,7 @@ int LookupTrie(const Darts::DoubleArray& trie,
   for (size_t i = 0; i < word.size() && count < GramDb::kMaxResults; ++i) {
     if (!step(static_cast<unsigned char>(word[i]), &unit))
       break;
-    if (unit.has_leaf()) {
+    if ((!Exact || i + 1 == word.size()) && unit.has_leaf()) {
       if (base >= size || !(units[base].label() >> 31))
         return 0;
       results[count++] = {units[base].value(), i + 1};
@@ -394,6 +395,23 @@ int GramDb::Lookup(std::string_view context,
     }
   }
   return count;
+}
+
+int GramDb::LookupExact(std::string_view context,
+                        std::string_view word,
+                        const SectionList& selected) const {
+  if (!IsOpen() || word.empty())
+    return -1;
+  for (auto section_id = selected.rbegin(); section_id != selected.rend();
+       ++section_id) {
+    if (*section_id >= sections_.size())
+      return -1;
+    const auto& section = *sections_[*section_id];
+    Match match;
+    if (LookupTrie<true>(section.trie, context, word, &match))
+      return section.constant_value >= 0 ? section.constant_value : match.value;
+  }
+  return -1;
 }
 
 }  // namespace rime

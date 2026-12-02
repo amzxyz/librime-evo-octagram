@@ -78,6 +78,9 @@ class GramDb : public MappedFile {
              std::string_view word,
              Match results[kMaxResults],
              const SectionList& sections) const;
+  int LookupExact(std::string_view context,
+                  std::string_view word,
+                  const SectionList& sections) const;
   bool SelectSections(const vector<string>& names, SectionList* sections) const;
   const SectionList& all_sections() const { return all_sections_; }
 

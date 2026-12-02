@@ -6,6 +6,10 @@
 #include <rime/component.h>
 #include <rime/gear/grammar.h>
 
+#if __has_include(<rime/gear/exact_collocation.h>)
+#include <rime/gear/exact_collocation.h>
+#endif
+
 namespace rime {
 
 class Config;
@@ -13,7 +17,11 @@ class GramDb;
 struct GrammarConfig;
 class OctagramComponent;
 
+#if __has_include(<rime/gear/exact_collocation.h>)
+class Octagram : public ExactCollocationGrammar {
+#else
 class Octagram : public Grammar {
+#endif
  public:
   Octagram(Config* config,
            OctagramComponent* component,
@@ -22,6 +30,12 @@ class Octagram : public Grammar {
   double Query(const string& context,
                const string& word,
                bool is_rear) override;
+#if __has_include(<rime/gear/exact_collocation.h>)
+  std::optional<double> LookupExactCollocation(
+      const string& context,
+      const string& word) const override;
+  bool HasExactCollocationModel() const override;
+#endif
 
  private:
   friend class OctagramComponent;

@@ -137,6 +137,31 @@ double Octagram::Query(const string& context,
   return result;
 }
 
+#if __has_include(<rime/gear/exact_collocation.h>)
+bool Octagram::HasExactCollocationModel() const {
+  return db_ && !sections_.empty() && config_->collocation_max_length > 1;
+}
+
+std::optional<double> Octagram::LookupExactCollocation(
+    const string& context,
+    const string& word) const {
+  if (!db_ || context.empty() || word.empty())
+    return std::nullopt;
+  const int length_limit = (std::min)(grammar::kMaxEncodedUnicode,
+                                      config_->collocation_max_length - 1);
+  if (length_limit <= 0 ||
+      utf8::distance(context.begin(), context.end()) > length_limit ||
+      utf8::distance(word.begin(), word.end()) > length_limit)
+    return std::nullopt;
+  const int value = db_->LookupExact(
+      grammar::encode(str_begin(context), str_end(context)),
+      grammar::encode(str_begin(word), str_end(word)), sections_);
+  if (value < 0)
+    return std::nullopt;
+  return scale_value(value) + config_->collocation_penalty;
+}
+#endif
+
 OctagramComponent::OctagramComponent() {}
 
 OctagramComponent::~OctagramComponent() {}
