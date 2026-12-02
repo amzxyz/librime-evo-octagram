@@ -95,47 +95,113 @@ inline static const char* first_n_unicode(const string& str,
   return p;
 }
 
-double Octagram::Query(const string& context,
-                       const string& word,
-                       bool is_rear) {
-  if (!db_ || context.empty() || word.empty() ||
-      config_->collocation_max_length <= 1) {
-    return config_->non_collocation_penalty;
-  }
-  double result = config_->non_collocation_penalty;
+namespace {
+
+int SideLength(const GrammarConfig& config) {
+  return (std::min)(grammar::kMaxEncodedUnicode,
+                    config.collocation_max_length - 1);
+}
+
+template <class Lookup>
+double ScoreWord(const GrammarConfig& config,
+                 const GramDb& db,
+                 const GramDb::SectionList& sections,
+                 int n,
+                 int context_len,
+                 const string& word,
+                 bool is_rear,
+                 Lookup lookup) {
+  if (!context_len || word.empty())
+    return config.non_collocation_penalty;
+  double result = config.non_collocation_penalty;
   GramDb::Match matches[GramDb::kMaxResults];
-  const int n = (std::min)(grammar::kMaxEncodedUnicode,
-                           config_->collocation_max_length - 1);
-  int context_len = 0;
-  const string context_query = grammar::encode(
-      last_n_unicode(context, n, context_len), str_end(context));
   int word_query_len = 0;
   const char* word_end = first_n_unicode(word, n, word_query_len);
   const string word_query = grammar::encode(str_begin(word), word_end);
-  const char* context_end = str_end(context_query);
-  for (const char* context_ptr = str_begin(context_query); context_len > 0;
-       --context_len, context_ptr = grammar::next_unicode(context_ptr)) {
-    const std::string_view suffix(context_ptr, context_end - context_ptr);
-    const int count = db_->Lookup(suffix, word_query, matches, sections_);
+  for (int suffix = 0; suffix < context_len; ++suffix) {
+    const int count = lookup(suffix, word_query, matches);
     for (int i = 0; i < count; ++i) {
       const auto& match = matches[i];
       const int match_len = grammar::unicode_length(word_query, match.length);
-      const bool whole = context_ptr == str_begin(context_query) &&
-                         match.length == word_query.size();
+      const bool whole = suffix == 0 && match.length == word_query.size();
       const double penalty =
-          context_len + match_len >= config_->collocation_min_length || whole
-              ? config_->collocation_penalty
-              : config_->weak_collocation_penalty;
+          context_len - suffix + match_len >= config.collocation_min_length ||
+                  whole
+              ? config.collocation_penalty
+              : config.weak_collocation_penalty;
       result = (std::max)(result, scale_value(match.value) + penalty);
     }
   }
   if (is_rear && word_end == str_end(word) &&
-      db_->Lookup(word_query, "$", matches, sections_) > 0) {
-    result = (std::max)(result,
-                        scale_value(matches[0].value) + config_->rear_penalty);
+      db.Lookup(word_query, "$", matches, sections) > 0) {
+    result =
+        (std::max)(result, scale_value(matches[0].value) + config.rear_penalty);
   }
   return result;
 }
+
+}  // namespace
+
+double Octagram::Query(const string& context,
+                       const string& word,
+                       bool is_rear) {
+  if (!db_ || context.empty() || word.empty() ||
+      config_->collocation_max_length <= 1)
+    return config_->non_collocation_penalty;
+  const int n = SideLength(*config_);
+  int length = 0;
+  const auto encoded =
+      grammar::encode(last_n_unicode(context, n, length), str_end(context));
+  const char* current = str_begin(encoded);
+  return ScoreWord(*config_, *db_, sections_, n, length, word, is_rear,
+                   [&](int, const string& next, GramDb::Match* matches) {
+                     const std::string_view suffix(current,
+                                                   str_end(encoded) - current);
+                     current = grammar::next_unicode(current);
+                     return db_->Lookup(suffix, next, matches, sections_);
+                   });
+}
+
+#if __has_include(<rime/gear/prepared_grammar.h>)
+class Octagram::Cursor : public PreparedGrammar::Cursor {
+ public:
+  explicit Cursor(const Octagram& grammar)
+      : grammar_(grammar),
+        limit_(SideLength(*grammar.config_)),
+        prefixes_(limit_) {}
+
+  void SetContext(const string& context) override {
+    const auto encoded = grammar::encode(
+        last_n_unicode(context, limit_, length_), str_end(context));
+    const char* current = str_begin(encoded);
+    for (int i = 0; i < length_; ++i) {
+      grammar_.db_->PreparePrefix({current, size_t(str_end(encoded) - current)},
+                                  grammar_.sections_, prefixes_[i]);
+      current = grammar::next_unicode(current);
+    }
+  }
+
+  double Query(const string& word, bool is_rear) const override {
+    return ScoreWord(*grammar_.config_, *grammar_.db_, grammar_.sections_,
+                     limit_, length_, word, is_rear,
+                     [&](int i, const string& next, GramDb::Match* matches) {
+                       return prefixes_[i].Lookup(next, matches);
+                     });
+  }
+
+ private:
+  const Octagram& grammar_;
+  const int limit_;
+  int length_ = 0;
+  vector<GramDb::Prefix> prefixes_;
+};
+
+the<PreparedGrammar::Cursor> Octagram::CreateCursor() const {
+  if (!db_ || sections_.empty() || config_->collocation_max_length <= 1)
+    return nullptr;
+  return std::make_unique<Cursor>(*this);
+}
+#endif
 
 #if __has_include(<rime/gear/exact_collocation.h>)
 bool Octagram::HasExactCollocationModel() const {

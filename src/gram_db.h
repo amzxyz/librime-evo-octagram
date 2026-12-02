@@ -45,6 +45,20 @@ class GramDb : public MappedFile {
   static constexpr double kValueScale = 10000;
   using SectionList = vector<size_t>;
 
+  // A prefix borrows its section tries from the current mapping.
+  class Prefix {
+   public:
+    int Lookup(std::string_view word, Match results[kMaxResults]) const;
+
+   private:
+    friend class GramDb;
+    struct Position {
+      const Section* section;
+      size_t base;
+    };
+    vector<Position> positions_;
+  };
+
   struct Source {
     vector<string> constant_keys;
     vector<pair<string, double>> weighted_entries;
@@ -81,6 +95,9 @@ class GramDb : public MappedFile {
   int LookupExact(std::string_view context,
                   std::string_view word,
                   const SectionList& sections) const;
+  void PreparePrefix(std::string_view context,
+                     const SectionList& sections,
+                     Prefix& prefix) const;
   bool SelectSections(const vector<string>& names, SectionList* sections) const;
   const SectionList& all_sections() const { return all_sections_; }
 

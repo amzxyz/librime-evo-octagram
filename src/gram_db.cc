@@ -34,33 +34,46 @@ bool ValidSectionText(std::string_view text) {
          utf8::is_valid(text.begin(), text.end());
 }
 
-template <bool Exact = false>
-int LookupTrie(const Darts::DoubleArray& trie,
-               std::string_view context,
-               std::string_view word,
-               GramDb::Match* results) {
-  // Darts ignores the size passed to set_array() during lookup. Check only
-  // the visited units so a corrupt model cannot make lookup read past its
-  // section.
-  using Unit = Darts::Details::DoubleArrayUnit;
+using Unit = Darts::Details::DoubleArrayUnit;
+
+// Darts does not bounds-check a mapped section. Validate each visited unit.
+inline bool Advance(const Unit* units,
+                    size_t size,
+                    unsigned char label,
+                    size_t* base,
+                    Unit* unit) {
+  const size_t next = *base ^ label;
+  if (next >= size || units[next].label() != label)
+    return false;
+  *unit = units[next];
+  *base = next ^ unit->offset();
+  return true;
+}
+
+std::optional<size_t> FindPrefix(const Darts::DoubleArray& trie,
+                                 std::string_view context) {
   const auto* units = static_cast<const Unit*>(trie.array());
   const size_t size = trie.size();
   size_t base = units[0].offset();
-  auto step = [&](unsigned char label, Unit* unit) {
-    const size_t next = base ^ label;
-    if (next >= size || units[next].label() != label)
-      return false;
-    *unit = units[next];
-    base = next ^ unit->offset();
-    return true;
-  };
   Unit unit;
   for (unsigned char label : context)
-    if (!step(label, &unit))
-      return 0;
+    if (!Advance(units, size, label, &base, &unit))
+      return std::nullopt;
+  return base;
+}
+
+template <bool Exact = false>
+int LookupWord(const Darts::DoubleArray& trie,
+               size_t base,
+               std::string_view word,
+               GramDb::Match* results) {
+  const auto* units = static_cast<const Unit*>(trie.array());
+  const size_t size = trie.size();
+  Unit unit;
   int count = 0;
   for (size_t i = 0; i < word.size() && count < GramDb::kMaxResults; ++i) {
-    if (!step(static_cast<unsigned char>(word[i]), &unit))
+    if (!Advance(units, size, static_cast<unsigned char>(word[i]), &base,
+                 &unit))
       break;
     if ((!Exact || i + 1 == word.size()) && unit.has_leaf()) {
       if (base >= size || !(units[base].label() >> 31))
@@ -69,6 +82,15 @@ int LookupTrie(const Darts::DoubleArray& trie,
     }
   }
   return count;
+}
+
+template <bool Exact = false>
+int LookupTrie(const Darts::DoubleArray& trie,
+               std::string_view context,
+               std::string_view word,
+               GramDb::Match* results) {
+  auto base = FindPrefix(trie, context);
+  return base ? LookupWord<Exact>(trie, *base, word, results) : 0;
 }
 
 }  // namespace
@@ -347,39 +369,30 @@ bool GramDb::SelectSections(const vector<string>& names,
   return true;
 }
 
-int GramDb::Lookup(std::string_view context,
-                   std::string_view word,
-                   Match results[kMaxResults]) const {
-  return Lookup(context, word, results, all_sections_);
+namespace {
+
+int SetSectionWeight(int count, int value, GramDb::Match* matches) {
+  if (value >= 0)
+    for (int i = 0; i < count; ++i)
+      matches[i].value = value;
+  return count;
 }
 
-int GramDb::Lookup(std::string_view context,
-                   std::string_view word,
-                   Match results[kMaxResults],
-                   const SectionList& selected) const {
-  if (!IsOpen() || selected.empty() || word.empty() || !results)
-    return 0;
-  if (selected.size() == 1) {
-    if (selected[0] >= sections_.size())
-      return 0;
-    const auto& section = *sections_[selected[0]];
-    const int count = LookupTrie(section.trie, context, word, results);
-    if (section.constant_value >= 0)
-      for (int i = 0; i < count; ++i)
-        results[i].value = section.constant_value;
-    return count;
-  }
+template <class Sections, class Lookup>
+int LookupSections(const Sections& selected,
+                   Lookup lookup,
+                   GramDb::Match* results) {
+  if (selected.size() == 1)
+    return (std::max)(0, lookup(selected.front(), results));
+  constexpr int kMaxResults = GramDb::kMaxResults;
   int count = 0;
-  Match current[kMaxResults];
-  for (size_t index : selected) {
-    if (index >= sections_.size())
+  GramDb::Match current[kMaxResults];
+  for (const auto& section : selected) {
+    const int matches = lookup(section, current);
+    if (matches < 0)
       return 0;
-    const auto& section = sections_[index];
-    const int matches = LookupTrie(section->trie, context, word, current);
     for (int i = 0; i < matches; ++i) {
-      Match match = current[i];
-      if (section->constant_value >= 0)
-        match.value = section->constant_value;
+      const auto match = current[i];
       int position = 0;
       while (position < count && results[position].length < match.length)
         ++position;
@@ -395,6 +408,63 @@ int GramDb::Lookup(std::string_view context,
     }
   }
   return count;
+}
+
+}  // namespace
+
+int GramDb::Lookup(std::string_view context,
+                   std::string_view word,
+                   Match results[kMaxResults]) const {
+  return Lookup(context, word, results, all_sections_);
+}
+
+int GramDb::Lookup(std::string_view context,
+                   std::string_view word,
+                   Match results[kMaxResults],
+                   const SectionList& selected) const {
+  if (!IsOpen() || selected.empty() || word.empty() || !results)
+    return 0;
+  return LookupSections(
+      selected,
+      [&](size_t index, Match* out) {
+        if (index >= sections_.size())
+          return -1;
+        const auto& section = *sections_[index];
+        return SetSectionWeight(LookupTrie(section.trie, context, word, out),
+                                section.constant_value, out);
+      },
+      results);
+}
+
+void GramDb::PreparePrefix(std::string_view context,
+                           const SectionList& selected,
+                           Prefix& prefix) const {
+  prefix.positions_.clear();
+  if (!IsOpen())
+    return;
+  for (const auto index : selected) {
+    if (index >= sections_.size()) {
+      prefix.positions_.clear();
+      return;
+    }
+    const auto* section = sections_[index].get();
+    if (auto base = FindPrefix(section->trie, context))
+      prefix.positions_.push_back({section, *base});
+  }
+}
+
+int GramDb::Prefix::Lookup(std::string_view word,
+                           Match results[kMaxResults]) const {
+  if (word.empty() || !results)
+    return 0;
+  return LookupSections(
+      positions_,
+      [&](const Position& pos, Match* out) {
+        return SetSectionWeight(
+            LookupWord(pos.section->trie, pos.base, word, out),
+            pos.section->constant_value, out);
+      },
+      results);
 }
 
 int GramDb::LookupExact(std::string_view context,

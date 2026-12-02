@@ -9,6 +9,9 @@
 #if __has_include(<rime/gear/exact_collocation.h>)
 #include <rime/gear/exact_collocation.h>
 #endif
+#if __has_include(<rime/gear/prepared_grammar.h>)
+#include <rime/gear/prepared_grammar.h>
+#endif
 
 namespace rime {
 
@@ -18,9 +21,15 @@ struct GrammarConfig;
 class OctagramComponent;
 
 #if __has_include(<rime/gear/exact_collocation.h>)
-class Octagram : public ExactCollocationGrammar {
+using OctagramGrammar = ExactCollocationGrammar;
 #else
-class Octagram : public Grammar {
+using OctagramGrammar = Grammar;
+#endif
+
+#if __has_include(<rime/gear/prepared_grammar.h>)
+class Octagram : public OctagramGrammar, public PreparedGrammar {
+#else
+class Octagram : public OctagramGrammar {
 #endif
  public:
   Octagram(Config* config,
@@ -30,6 +39,9 @@ class Octagram : public Grammar {
   double Query(const string& context,
                const string& word,
                bool is_rear) override;
+#if __has_include(<rime/gear/prepared_grammar.h>)
+  the<PreparedGrammar::Cursor> CreateCursor() const override;
+#endif
 #if __has_include(<rime/gear/exact_collocation.h>)
   std::optional<double> LookupExactCollocation(
       const string& context,
@@ -38,6 +50,7 @@ class Octagram : public Grammar {
 #endif
 
  private:
+  class Cursor;
   friend class OctagramComponent;
   the<GrammarConfig> config_;
   an<const GramDb> db_;
