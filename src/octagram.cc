@@ -201,6 +201,40 @@ the<PreparedGrammar::Cursor> Octagram::CreateCursor() const {
     return nullptr;
   return std::make_unique<Cursor>(*this);
 }
+
+// The committed or selected text is shared by a batch of candidate words.
+class Octagram::Contextual final : public Octagram {
+ public:
+  using Octagram::Octagram;
+
+  double Query(const string& context,
+               const string& word,
+               bool is_rear) override {
+    if (context.empty() || word.empty())
+      return config_->non_collocation_penalty;
+    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock())
+      return Octagram::Query(context, word, is_rear);
+    if (!cursor_)
+      cursor_ = CreateCursor();
+    if (!cursor_)
+      return config_->non_collocation_penalty;
+    int length;
+    const char* start = last_n_unicode(context, SideLength(*config_), length);
+    const std::string_view suffix(start, str_end(context) - start);
+    if (preceding_ != suffix) {
+      preceding_.clear();
+      cursor_->SetContext(context);
+      preceding_.assign(suffix);
+    }
+    return cursor_->Query(word, is_rear);
+  }
+
+ private:
+  the<PreparedGrammar::Cursor> cursor_;
+  string preceding_;
+  std::mutex mutex_;
+};
 #endif
 
 #if __has_include(<rime/gear/exact_collocation.h>)
@@ -259,7 +293,11 @@ Octagram* OctagramComponent::CreateContextual(Config* config) {
     }
     names.push_back(std::move(name));
   }
+#if __has_include(<rime/gear/prepared_grammar.h>)
+  auto grammar = std::make_unique<Octagram::Contextual>(config, this, &names);
+#else
   auto grammar = std::make_unique<Octagram>(config, this, &names);
+#endif
   return grammar->db_ ? grammar.release() : nullptr;
 }
 

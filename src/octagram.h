@@ -51,6 +51,7 @@ class Octagram : public OctagramGrammar {
 
  private:
   class Cursor;
+  class Contextual;
   friend class OctagramComponent;
   the<GrammarConfig> config_;
   an<const GramDb> db_;
